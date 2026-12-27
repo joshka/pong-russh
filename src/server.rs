@@ -13,9 +13,9 @@ use ratatui::Terminal;
 use russh::{
     keys::{
         ssh_key::{Algorithm, LineEnding},
-        PrivateKey, PublicKey,
+        PrivateKey,
     },
-    server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Server, Session},
+    server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Server, Session, VerifiedPublicKey},
     Channel, ChannelId, Pty,
 };
 use tokio::{sync::Mutex, time::sleep};
@@ -144,7 +144,7 @@ impl Handler for AppHandler {
     async fn auth_publickey(
         &mut self,
         _user: &str,
-        _public_key: &PublicKey,
+        _public_key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
         info!(client_id = ?self.client_id, "Authenticating client");
         Ok(Auth::Accept)
@@ -254,17 +254,49 @@ impl Handler for AppHandler {
 
 #[cfg(test)]
 pub mod tests {
-    use russh::keys::PrivateKey;
+    use russh::{
+        client,
+        keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate},
+        server,
+    };
 
     use super::*;
 
+    struct TestClient;
+
+    impl client::Handler for TestClient {
+        type Error = russh::Error;
+
+        async fn check_server_key(
+            &mut self,
+            _key: &PublicKeyOrCertificate,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+    }
+
     #[tokio::test]
     async fn test_auth() {
+        let mut app = AppServer::new().unwrap();
+        let config = Arc::new(Config {
+            keys: vec![app.key.clone()],
+            ..Default::default()
+        });
+        let handler = app.new_client(None);
+        let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            server::run_stream(config, server_stream, handler)
+                .await
+                .unwrap()
+                .await
+        });
+
+        let mut client = client::connect_stream(Default::default(), client_stream, TestClient)
+            .await
+            .unwrap();
         let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
-        let public_key = key.public_key();
-        let addr = None;
-        let mut handler = AppServer::new().unwrap().new_client(addr);
-        let result = handler.auth_publickey("test", &public_key);
-        assert_eq!(result.await.unwrap(), Auth::Accept);
+        let key = PrivateKeyWithHashAlg::new(Arc::new(key), None);
+        let result = client.authenticate_publickey("test", key).await.unwrap();
+        assert!(result.success());
     }
 }
