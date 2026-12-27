@@ -12,10 +12,10 @@ use color_eyre::{
 use ratatui::Terminal;
 use russh::{
     keys::{
-        ssh_key::{rand_core::OsRng, Algorithm, LineEnding},
+        ssh_key::{Algorithm, LineEnding},
         PrivateKey, PublicKey,
     },
-    server::{Auth, Config, Handler, Msg, Server, Session},
+    server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Server, Session},
     Channel, ChannelId, Pty,
 };
 use tokio::{sync::Mutex, time::sleep};
@@ -86,7 +86,7 @@ fn load_or_generate_key() -> Result<PrivateKey> {
             "Host key not found at {}. Generating new host key",
             path.display()
         );
-        let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519)
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)
             .wrap_err("Failed to generate host key")?;
         std::fs::create_dir_all(path.parent().unwrap())
             .wrap_err("Failed to create directory for host key")?;
@@ -129,6 +129,12 @@ impl AppHandler {
             terminals,
         }
     }
+
+    /// Frees the player's paddle and stops drawing to their terminal.
+    async fn leave_game(&self) {
+        self.terminals.lock().await.remove(&self.client_id);
+        self.game.lock().await.disconnect_player(self.client_id);
+    }
 }
 
 impl Handler for AppHandler {
@@ -144,16 +150,18 @@ impl Handler for AppHandler {
         Ok(Auth::Accept)
     }
 
-    #[instrument(skip(self, _session), err)]
+    #[instrument(skip(self, reply, _session), err)]
     async fn channel_open_session(
         &mut self,
         _channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
         _session: &mut Session,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<(), Self::Error> {
         info!(client_id = ?self.client_id, "Opening session");
         let mut game = self.game.lock().await;
         game.connect_player(self.client_id)?;
-        Ok(true)
+        reply.accept().await;
+        Ok(())
     }
 
     #[instrument(skip(self, _session), err)]
@@ -163,8 +171,7 @@ impl Handler for AppHandler {
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         info!(client_id = ?self.client_id, "Closing session");
-        self.game.lock().await.disconnect_player(self.client_id);
-        self.terminals.lock().await.remove(&self.client_id);
+        self.leave_game().await;
         Ok(())
     }
 
@@ -176,7 +183,9 @@ impl Handler for AppHandler {
     ) -> Result<(), Self::Error> {
         match data {
             // Pressing 'q' closes the connection.
+            // russh doesn't call `channel_close` for a channel the server closes, so leave here.
             b"q" => {
+                self.leave_game().await;
                 let _ = session.close(channel_id);
             }
             // Pressing 'c' resets the counter for the app.
@@ -251,7 +260,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_auth() {
-        let key = PrivateKey::random(&mut OsRng, ssh_key::Algorithm::Ed25519).unwrap();
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
         let public_key = key.public_key();
         let addr = None;
         let mut handler = AppServer::new().unwrap().new_client(addr);
