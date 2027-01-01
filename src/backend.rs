@@ -2,7 +2,7 @@ use std::io::{self, Write};
 
 use delegate::delegate;
 use ratatui::{
-    backend::{Backend, CrosstermBackend, WindowSize},
+    backend::{Backend, ClearType, CrosstermBackend, WindowSize},
     layout::Size,
 };
 use russh::{server::Handle, ChannelId};
@@ -43,6 +43,8 @@ impl SshBackend {
 }
 
 impl Backend for SshBackend {
+    type Error = io::Error;
+
     delegate! {
         to self.inner {
             #[allow(late_bound_lifetime_arguments)]
@@ -59,7 +61,7 @@ impl Backend for SshBackend {
             fn get_cursor_position(&mut self) -> io::Result<ratatui::prelude::Position> ;
             fn set_cursor_position<P: Into<ratatui::prelude::Position>>(&mut self, position: P) -> io::Result<()> ;
             fn clear(&mut self) -> std::io::Result<()>;
-
+            fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()>;
         }
     }
     // can't delegate as there is a conflict with the `Write` trait

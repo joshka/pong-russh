@@ -57,13 +57,12 @@ impl AppServer {
             }
         });
 
-        let config = Arc::new(Config {
-            inactivity_timeout: Some(Duration::from_secs(3600)),
-            auth_rejection_time: Duration::from_secs(3),
-            auth_rejection_time_initial: Some(Duration::from_secs(0)),
-            keys: vec![self.key.clone()],
-            ..Default::default()
-        });
+        let mut config = Config::default();
+        config.inactivity_timeout = Some(Duration::from_secs(3600));
+        config.auth_rejection_time = Duration::from_secs(3);
+        config.auth_rejection_time_initial = Some(Duration::from_secs(0));
+        config.keys = vec![self.key.clone()];
+        let config = Arc::new(config);
 
         let addr = Ipv4Addr::UNSPECIFIED;
         let port = 2222;
@@ -278,10 +277,9 @@ pub mod tests {
     #[tokio::test]
     async fn test_auth() {
         let mut app = AppServer::new().unwrap();
-        let config = Arc::new(Config {
-            keys: vec![app.key.clone()],
-            ..Default::default()
-        });
+        let mut config = Config::default();
+        config.keys = vec![app.key.clone()];
+        let config = Arc::new(config);
         let handler = app.new_client(None);
         let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
         tokio::spawn(async move {
